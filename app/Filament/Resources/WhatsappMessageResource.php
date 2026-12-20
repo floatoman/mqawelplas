@@ -96,7 +96,7 @@ class WhatsappMessageResource extends Resource
                     ->placeholder(fn (WhatsappMessage $record): string => $record->type === 'voice' ? __('backend.wa_pending_transcript') : '—')
                     ->limit(70)
                     ->wrap()
-                    ->extraAttributes(['dir' => 'auto']),
+                    ->extraAttributes(fn (WhatsappMessage $record): array => ['dir' => static::textDirection($record->original_text ?: $record->transcript_text)]),
 
                 TextColumn::make('project.name')
                     ->label(__('backend.project'))
@@ -105,9 +105,10 @@ class WhatsappMessageResource extends Resource
                 TextColumn::make('classification')
                     ->label(__('backend.wa_classification'))
                     ->badge()
+                    ->state(fn (WhatsappMessage $record): ?string => $record->classification ?: static::controlKind($record))
                     ->formatStateUsing(fn (?string $state): ?string => $state ? __('backend.wa_class_'.$state) : null)
                     ->placeholder('—')
-                    ->color('info'),
+                    ->color(fn (?string $state): string => in_array($state, ['project_choice', 'project_change'], true) ? 'gray' : 'info'),
 
                 TextColumn::make('status')
                     ->label(__('backend.status'))
@@ -154,6 +155,48 @@ class WhatsappMessageResource extends Resource
             ->emptyStateHeading(__('backend.wa_empty_heading'))
             ->emptyStateDescription(__('backend.wa_empty_description'))
             ->emptyStateIcon('heroicon-o-chat-bubble-left-right');
+    }
+
+    /**
+     * Direction of a message's text in the list. The first letter decides, like dir="auto", but a text
+     * with no letters at all (a project number such as "1" or "٢") follows the page language instead of
+     * defaulting to left-to-right, so it lines up on the right with the rest in Arabic.
+     */
+    public static function textDirection(?string $text): string
+    {
+        if (preg_match('/\p{L}/u', (string) $text, $first)) {
+            return preg_match('/\p{Arabic}/u', $first[0]) ? 'rtl' : 'ltr';
+        }
+
+        return app()->getLocale() === 'ar' ? 'rtl' : 'ltr';
+    }
+
+    /**
+     * The WhatsApp service answers some messages itself and never sends them to the AI: the number a
+     * person types to pick a project ("1", "٢") and the "change project" command. They have no AI
+     * classification, so give them a clear label of their own instead of an empty dash.
+     *
+     * @return 'project_choice'|'project_change'|null
+     */
+    public static function controlKind(WhatsappMessage $record): ?string
+    {
+        $text = trim((string) $record->original_text);
+
+        if ($record->type !== 'text' || $record->classification !== null || $text === '') {
+            return null;
+        }
+
+        $latin = strtr($text, ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9']);
+
+        if (preg_match('/^\d{1,3}$/', $latin)) {
+            return 'project_choice';
+        }
+
+        if (preg_match('/^(?:(?:تغيير|تبديل|غير|بدل|نغير)\s+(?:ال)?مشروع|(?:change|switch)\s+(?:the\s+)?project)(?:\s+(?:رقم|الى|to|no|number))?(?:\s+\d{1,3})?$/ui', $latin)) {
+            return 'project_change';
+        }
+
+        return null;
     }
 
     public static function infolist(Infolist $infolist): Infolist

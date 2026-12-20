@@ -652,6 +652,8 @@ return [
     'wa_class_complaint' => 'شكوى',
     'wa_class_note' => 'ملاحظة',
     'wa_class_report' => 'بلاغ',
+    'wa_class_project_choice' => 'اختيار مشروع',
+    'wa_class_project_change' => 'تغيير المشروع',
     'wa_empty_heading' => 'لا توجد رسائل واتساب بعد',
     'wa_empty_description' => 'ستظهر هنا التحديثات التي يرسلها فريقك عبر واتساب.',
     'wa_unlinked_numbers' => 'أرقام واتساب غير مرتبطة',

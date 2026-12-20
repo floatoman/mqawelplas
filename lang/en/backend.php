@@ -652,6 +652,8 @@ return [
     'wa_class_complaint' => 'Complaint',
     'wa_class_note' => 'Note',
     'wa_class_report' => 'Report',
+    'wa_class_project_choice' => 'Project choice',
+    'wa_class_project_change' => 'Change project',
     'wa_empty_heading' => 'No WhatsApp messages yet',
     'wa_empty_description' => 'Updates your team sends through WhatsApp will appear here.',
     'wa_unlinked_numbers' => 'Unlinked WhatsApp Numbers',
