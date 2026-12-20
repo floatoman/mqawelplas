@@ -19,7 +19,8 @@ class IndexController extends Controller
         $Contact->email= $request->email;
         $Contact->phone= $request->phone;
         $Contact->company_name= $request->company_name;
-        $Contact->purpose= $request->purpose;
+        // Only the purposes the admin list understands; anything else is stored as empty.
+        $Contact->purpose= in_array($request->purpose, ['registration', 'consultation', 'training', 'other'], true) ? $request->purpose : null;
         $Contact->title= $request->title;
         $Contact->description= $request->description;
         $Contact->is_open= 0;

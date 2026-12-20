@@ -86,11 +86,12 @@ class ContactResource extends Resource
                 TextColumn::make('phone')->searchable()->sortable()->label(__('backend.phone')),
                 TextColumn::make('email')->searchable()->sortable()->label(__('backend.email')),
                 TextColumn::make('company_name')->searchable()->sortable()->label(__('backend.company'))->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('purpose')->searchable()->sortable()->label(__('backend.purpose'))->badge()->formatStateUsing(fn(string $state): string => match($state){
+                TextColumn::make('purpose')->searchable()->sortable()->label(__('backend.purpose'))->badge()->formatStateUsing(fn(?string $state): ?string => match($state){
                     'registration' => __('backend.registration'),
                     'consultation' => __('backend.consultation'),
                     'training' => __('backend.training'),
                     'other' => __('backend.other'),
+                    default => $state,   // a value this list does not know must be shown, not crash the page
                 }),
                 TextColumn::make('title')->searchable()->sortable()->label(__('backend.title'))->toggleable(isToggledHiddenByDefault: true),
                 IconColumn::make('is_open')->boolean()->label(__('backend.open')),
