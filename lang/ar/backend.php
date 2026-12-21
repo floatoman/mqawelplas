@@ -66,6 +66,7 @@ return [
     'ai_assistant_failed' => 'تعذر الوصول إلى المساعد الذكي، الرجاء المحاولة لاحقاً.',
     'ai_assistant_max_steps' => 'لم أتمكن من الوصول لإجابة نهائية، حاول إعادة صياغة سؤالك.',
     'ai_assistant_empty_reply' => 'لم يصل رد من المساعد الذكي.',
+    'ai_assistant_no_access' => 'ليست لديك صلاحية الاطلاع على هذه البيانات. تواصل مع مسؤول الشركة لمنحك الصلاحية.',
 
     'information' => 'المعلومات',
     'role' => 'الدور',
@@ -654,6 +655,9 @@ return [
     'wa_class_report' => 'بلاغ',
     'wa_class_project_choice' => 'اختيار مشروع',
     'wa_class_project_change' => 'تغيير المشروع',
+    'wa_answer_field' => 'الرد المرسل',
+    'wa_inquiry_unavailable' => 'تعذّر جلب الإجابة الآن، حاول مرة أخرى بعد قليل.',
+    'wa_inquiry_unknown_user' => 'لا أستطيع تحديد حسابك للإجابة عن هذا السؤال. تواصل مع مسؤول الشركة.',
     'wa_empty_heading' => 'لا توجد رسائل واتساب بعد',
     'wa_empty_description' => 'ستظهر هنا التحديثات التي يرسلها فريقك عبر واتساب.',
     'wa_unlinked_numbers' => 'أرقام واتساب غير مرتبطة',

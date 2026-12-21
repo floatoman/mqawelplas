@@ -2,6 +2,7 @@
 
 namespace App\Services\Ai;
 
+use App\Models\User;
 use App\Services\CompanyInsights;
 
 class AssistantService
@@ -14,16 +15,25 @@ class AssistantService
 
     /**
      * @param  array<int, array{role: string, content: mixed}>  $conversation
+     * @param  User|null  $asUser  When given (WhatsApp), only the tools this person's role may read are offered
+     *                             and the answers are trimmed to what that role may see. The website passes
+     *                             nothing and keeps the whole toolbox, as before.
+     * @param  string|null  $extraInstructions  Appended to the system prompt (e.g. how to format a WhatsApp reply).
      */
-    public function respond(int $companyId, array $conversation): string
+    public function respond(int $companyId, array $conversation, ?User $asUser = null, ?string $extraInstructions = null): string
     {
         $messages = $conversation;
+        $tools = $this->toolsFor($asUser);
+
+        if ($asUser !== null && $tools === []) {
+            return __('backend.ai_assistant_no_access');
+        }
 
         for ($i = 0; $i < $this->maxToolRoundTrips; $i++) {
             $response = $this->client->send(
                 messages: $messages,
-                system: $this->systemPrompt(),
-                tools: $this->tools(),
+                system: $this->systemPrompt().($extraInstructions ? ' '.$extraInstructions : ''),
+                tools: $tools,
                 maxTokens: 1024,
             );
 
@@ -48,7 +58,7 @@ class AssistantService
                 'content' => array_map(fn (array $toolUse) => [
                     'type' => 'tool_result',
                     'tool_use_id' => $toolUse['id'],
-                    'content' => json_encode($this->runTool($companyId, $toolUse['name'], $toolUse['input'] ?? [])),
+                    'content' => json_encode($this->runTool($companyId, $toolUse['name'], $toolUse['input'] ?? [], $asUser)),
                 ], $toolUses),
             ];
         }
@@ -60,16 +70,78 @@ class AssistantService
      * @param  array<string, mixed>  $input
      * @return array<string, mixed>
      */
-    protected function runTool(int $companyId, string $name, array $input): array
+    protected function runTool(int $companyId, string $name, array $input, ?User $asUser = null): array
     {
+        // A model can ask for a tool that was never offered; the permission check is enforced here too.
+        if (! $this->mayUse($asUser, $name)) {
+            return ['error' => 'not_allowed'];
+        }
+
         return match ($name) {
-            'get_company_overview' => $this->insights->companyOverview($companyId),
+            'get_company_overview' => $this->visibleOverview($this->insights->companyOverview($companyId), $asUser),
             'get_projects_summary' => $this->insights->projectsSummary($companyId),
             'get_project_details' => $this->insights->projectDetails($companyId, $input['query'] ?? '') ?? ['error' => 'not_found'],
             'get_worker_alerts' => $this->insights->alertCounts($companyId),
             'get_expiring_documents' => ['documents' => $this->insights->expiringDocuments($companyId, (int) ($input['days'] ?? 30))],
             default => ['error' => 'unknown_tool'],
         };
+    }
+
+    /** What each part of the company overview needs permission to read. */
+    private const OVERVIEW_PERMISSIONS = [
+        'workers' => 'can_read_workers',
+        'users' => 'can_read_users',
+        'storages' => 'can_read_storages',
+        'items' => 'can_read_items',
+        'contractors' => 'can_read_contractors',
+    ];
+
+    /**
+     * May this person use this tool? No user (the website) means yes: that path is unchanged.
+     */
+    protected function mayUse(?User $user, string $tool): bool
+    {
+        if ($user === null) {
+            return true;
+        }
+
+        $role = $user->role;
+
+        if (! $role) {
+            return false;
+        }
+
+        return match ($tool) {
+            'get_company_overview' => collect(self::OVERVIEW_PERMISSIONS)->contains(fn (string $column): bool => (bool) $role->{$column}),
+            'get_projects_summary', 'get_project_details' => (bool) $role->can_read_projects,
+            'get_worker_alerts', 'get_expiring_documents' => (bool) ($role->can_read_workers || $role->can_read_expired_files_report),
+            default => false,
+        };
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected function toolsFor(?User $user): array
+    {
+        return array_values(array_filter($this->tools(), fn (array $tool): bool => $this->mayUse($user, $tool['name'])));
+    }
+
+    /**
+     * @param  array<string, mixed>  $overview
+     * @return array<string, mixed>
+     */
+    protected function visibleOverview(array $overview, ?User $user): array
+    {
+        if ($user === null) {
+            return $overview;
+        }
+
+        return array_filter(
+            $overview,
+            fn (string $part): bool => isset(self::OVERVIEW_PERMISSIONS[$part]) && (bool) $user->role?->{self::OVERVIEW_PERMISSIONS[$part]},
+            ARRAY_FILTER_USE_KEY,
+        );
     }
 
     protected function systemPrompt(): string

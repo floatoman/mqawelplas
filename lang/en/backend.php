@@ -66,6 +66,7 @@ return [
     'ai_assistant_failed' => 'Could not reach the AI assistant, please try again later.',
     'ai_assistant_max_steps' => 'I could not reach a final answer, try rephrasing your question.',
     'ai_assistant_empty_reply' => 'No reply came back from the AI assistant.',
+    'ai_assistant_no_access' => 'You do not have permission to view this data. Please ask your company administrator to grant it.',
 
     'information' => 'Information',
     'role' => 'Role',
@@ -654,6 +655,9 @@ return [
     'wa_class_report' => 'Report',
     'wa_class_project_choice' => 'Project choice',
     'wa_class_project_change' => 'Change project',
+    'wa_answer_field' => 'Reply sent',
+    'wa_inquiry_unavailable' => 'Sorry, I could not fetch the answer right now. Please try again in a moment.',
+    'wa_inquiry_unknown_user' => 'I cannot identify your account to answer this question. Please contact your company administrator.',
     'wa_empty_heading' => 'No WhatsApp messages yet',
     'wa_empty_description' => 'Updates your team sends through WhatsApp will appear here.',
     'wa_unlinked_numbers' => 'Unlinked WhatsApp Numbers',

@@ -26,7 +26,15 @@ class WhatsappAssistantService
 
     private const SENSITIVE_ACTIONS = ['update_status', 'log_expense'];
 
-    public function __construct(protected AnthropicClient $client, protected WhatsappActionExecutor $executor) {}
+    /** How a reply must look on WhatsApp: it is read on a phone, and markdown is not rendered there. */
+    private const WHATSAPP_STYLE = 'You are replying on WhatsApp: plain text only (no markdown tables, headings or **bold**), short lines, '
+        .'at most about 8 lines, in the language the question was asked in. If a project is meant but not named, use the current project given in the question.';
+
+    public function __construct(
+        protected AnthropicClient $client,
+        protected WhatsappActionExecutor $executor,
+        protected AssistantService $assistant,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $context  {company_name, project_name, project_number, sender_name}
@@ -61,21 +69,65 @@ class WhatsappAssistantService
         $needsReview = $confidence < self::CONFIDENCE_THRESHOLD
             || ($action && in_array($action['key'] ?? null, self::SENSITIVE_ACTIONS, true));
 
-        if ($action && is_array($action) && isset($action['key']) && array_key_exists($action['key'], WhatsappActionLog::ACTIONS)) {
+        $classification = $analysis['classification'] ?? null;
+        $isQuestion = $classification === 'inquiry';
+
+        // A question is never an update: it takes no action, and its reply comes from the company's real data.
+        if (! $isQuestion && $action && is_array($action) && isset($action['key']) && array_key_exists($action['key'], WhatsappActionLog::ACTIONS)) {
             $actionResult = $this->handleAction($message, $action, autoRun: ! $needsReview);
         }
 
+        $replyText = $needsReview ? null : ($analysis['reply_text'] ?? null);
+        $extracted = $analysis['extracted_fields'] ?? [];
+
+        if ($isQuestion && ! $needsReview) {
+            $replyText = $this->answerQuestion($message, $text, $context);
+            $extracted[__('backend.wa_answer_field')] = $replyText;
+        }
+
         return [
-            'classification' => $analysis['classification'] ?? null,
+            'classification' => $classification,
             'confidence' => $confidence,
             'confidence_factors' => $analysis['confidence_factors'] ?? [],
-            'extracted_fields' => $analysis['extracted_fields'] ?? [],
+            'extracted_fields' => $extracted,
             'language_detected' => $analysis['language_detected'] ?? null,
             'translated_text' => $analysis['translated_text'] ?? null,
-            'reply_text' => $needsReview ? null : ($analysis['reply_text'] ?? null),
+            'reply_text' => $replyText,
             'needs_review' => $needsReview,
             'action' => $actionResult,
         ];
+    }
+
+    /**
+     * Answer a question the same way the website's chatbot does (same tools, same company data), but only with
+     * what the sender's own role may read. It never throws: whatever goes wrong, the sender gets a short honest
+     * line instead of a promise nobody will keep.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    private function answerQuestion(WhatsappMessage $message, string $text, array $context): string
+    {
+        $user = $message->user;
+
+        if (! $message->company_id || ! $user || (int) $user->company_id !== (int) $message->company_id) {
+            return __('backend.wa_inquiry_unknown_user');
+        }
+
+        $prompt = $text."\n\n(Context: asked on WhatsApp by ".($context['sender_name'] ?? 'an employee')
+            .'; their current project is '.($context['project_name'] ?? 'not selected').'.)';
+
+        try {
+            $answer = trim($this->assistant->respond((int) $message->company_id, [['role' => 'user', 'content' => $prompt]], $user, self::WHATSAPP_STYLE));
+        } catch (AiRequestException $e) {
+            report($e);
+
+            return __('backend.wa_inquiry_unavailable');
+        }
+
+        // WhatsApp bold is *one asterisk*; strip headings the model may still add.
+        $answer = preg_replace('/^#{1,6}\s*/m', '', str_replace('**', '*', $answer)) ?? $answer;
+
+        return $answer !== '' ? $answer : __('backend.wa_inquiry_unavailable');
     }
 
     /**
@@ -120,7 +172,11 @@ class WhatsappAssistantService
         return "You are the WhatsApp update-processing assistant for Mqawel+, a construction-company management platform.\n"
             .'A field employee sent a WhatsApp message about one of their projects. Your job: classify it, extract any '
             ."concrete facts, judge your own confidence, and — only when clearly warranted — propose ONE operational action.\n\n"
-            ."Classification (pick exactly one): update, warning, action_required, inquiry, complaint, note, report.\n\n"
+            ."Classification (pick exactly one): update, warning, action_required, inquiry, complaint, note, report.\n"
+            .'Use "inquiry" whenever the sender ASKS something about the company\'s own data (their projects, how many workers, '
+            ."documents about to expire, a project's status or budget...). For an inquiry, do NOT answer and do NOT promise anything "
+            ."(never \"we will send you...\", never invent numbers): the system answers it from the real data, so propose no action "
+            ."and write just \"ok\" in reply_text.\n\n"
             .'Extracted fields: only concrete facts explicitly stated in the message (e.g. work type, percentage, location, '
             ."amount). Use short Arabic keys matching the message's own language. Never invent data that isn't in the message.\n\n"
             .'If a photo is attached: look at it directly. Describe in one extracted field what it shows (e.g. concrete work, '

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Company;
+use App\Models\CompanyRole;
 use App\Models\Project;
 use App\Models\User;
 use App\Models\WhatsappActionLog;
@@ -214,6 +215,138 @@ class WhatsappInternalApiTest extends TestCase
         $this->process($message)->assertOk()->assertJsonPath('data.reply_text', null);   // the mock allows only ONE Claude call
 
         $this->assertSame(1, WhatsappActionLog::where('whatsapp_message_id', $message->id)->count());
+    }
+
+    /**
+     * Fake Claude for a question: call 1 is the WhatsApp analysis (a question), then the website assistant's
+     * loop runs: it asks for $toolToCall, and answers with $answer. Returns what was offered and what came back.
+     *
+     * @param  array<string, mixed>  $overrides  merged into the analysis
+     * @return object{tools: array<int, string>, toolResult: ?array<string, mixed>, calls: int}
+     */
+    private function fakeQuestion(string $answer, ?string $toolToCall = 'get_company_overview', array $overrides = [], bool $assistantFails = false): object
+    {
+        $seen = (object) ['tools' => [], 'toolResult' => null, 'calls' => 0];
+        $analysis = $this->analysis(['classification' => 'inquiry', 'reply_text' => 'ok', ...$overrides]);
+
+        $this->mock(AnthropicClient::class, function ($mock) use ($seen, $analysis, $answer, $toolToCall, $assistantFails) {
+            $mock->shouldReceive('send')->andReturnUsing(function (array $messages, ?string $system = null, ?array $tools = null) use ($seen, $answer, $toolToCall, $assistantFails) {
+                $seen->calls++;
+
+                if ($seen->calls === 1) {
+                    return ['kind' => 'analysis'];
+                }
+
+                if ($assistantFails) {
+                    throw new AiRequestException('Anthropic is down');
+                }
+
+                if ($seen->calls === 2) {
+                    $seen->tools = array_column($tools ?? [], 'name');
+
+                    return ['content' => $toolToCall ? [['type' => 'tool_use', 'id' => 't1', 'name' => $toolToCall, 'input' => []]] : [['type' => 'text', 'text' => $answer]]];
+                }
+
+                $seen->toolResult = json_decode(end($messages)['content'][0]['content'], true);
+
+                return ['content' => [['type' => 'text', 'text' => $answer]]];
+            });
+            $mock->shouldReceive('toolInputFrom')->andReturnUsing(fn (array $response) => ($response['kind'] ?? null) === 'analysis' ? $analysis : null);
+            $mock->shouldReceive('toolUsesFrom')->andReturnUsing(fn (array $response) => array_values(array_filter($response['content'] ?? [], fn ($b) => $b['type'] === 'tool_use')));
+            $mock->shouldReceive('textFrom')->andReturnUsing(fn (array $response) => collect($response['content'] ?? [])->firstWhere('type', 'text')['text'] ?? null);
+        });
+
+        return $seen;
+    }
+
+    private function giveRole(array $permissions): void
+    {
+        $role = CompanyRole::create(['company_id' => $this->company->id, 'name' => 'wa-question-'.uniqid(), ...$permissions]);
+        $this->user->update(['role_id' => $role->id]);
+    }
+
+    public function test_a_question_is_answered_from_company_data_like_the_website_chatbot(): void
+    {
+        $this->giveRole(['can_read_workers' => true, 'can_read_projects' => true]);
+        $seen = $this->fakeQuestion('عندك 0 عمال حالياً');
+        $message = $this->message();
+
+        $this->process($message)->assertOk()
+            ->assertJsonPath('data.classification', 'inquiry')
+            ->assertJsonPath('data.reply_text', 'عندك 0 عمال حالياً')
+            ->assertJsonPath('data.action', null);
+
+        $this->assertContains('get_company_overview', $seen->tools);
+        $this->assertArrayHasKey('workers', $seen->toolResult);
+        $this->assertSame('عندك 0 عمال حالياً', $message->fresh()->extracted_fields[__('backend.wa_answer_field')]);
+        $this->assertSame('completed', $message->fresh()->status);
+    }
+
+    public function test_a_question_never_runs_an_action_even_if_the_model_proposes_one(): void
+    {
+        $this->giveRole(['can_read_projects' => true]);
+        $this->fakeQuestion('المشروع جارٍ', 'get_projects_summary', ['action' => ['key' => 'update_progress', 'params' => ['percentage' => 99]]]);
+
+        $message = $this->message();
+
+        $this->process($message)->assertOk()->assertJsonPath('data.action', null);
+
+        $this->assertSame(10, (int) $this->project->fresh()->completion_percentage);
+        $this->assertSame(0, WhatsappActionLog::where('whatsapp_message_id', $message->id)->count());
+    }
+
+    public function test_a_person_is_only_offered_and_given_what_their_role_may_read(): void
+    {
+        $this->giveRole(['can_read_workers' => true]);   // may see workers, not projects, users or items
+        $seen = $this->fakeQuestion('عندك 0 عمال', 'get_company_overview');
+
+        $this->process($this->message())->assertOk();
+
+        $this->assertSame(['get_company_overview', 'get_worker_alerts', 'get_expiring_documents'], $seen->tools);
+        $this->assertSame(['workers'], array_keys($seen->toolResult));
+    }
+
+    public function test_a_tool_the_role_may_not_use_is_refused_even_if_the_model_asks_for_it(): void
+    {
+        $this->giveRole(['can_read_workers' => true]);
+        $seen = $this->fakeQuestion('لا أملك هذه المعلومة', 'get_project_details');
+
+        $this->process($this->message())->assertOk();
+
+        $this->assertNotContains('get_project_details', $seen->tools);
+        $this->assertSame(['error' => 'not_allowed'], $seen->toolResult);
+    }
+
+    public function test_a_person_with_no_role_gets_a_no_access_reply_without_calling_the_assistant(): void
+    {
+        $seen = $this->fakeQuestion('should never be used', 'get_company_overview');
+
+        $this->process($this->message())->assertOk()->assertJsonPath('data.reply_text', __('backend.ai_assistant_no_access'));
+
+        $this->assertSame(1, $seen->calls);   // only the WhatsApp analysis ran
+    }
+
+    public function test_when_the_assistant_fails_the_sender_gets_an_honest_line_and_nothing_is_retried(): void
+    {
+        $this->giveRole(['can_read_projects' => true]);
+        $this->fakeQuestion('unused', assistantFails: true);
+        $message = $this->message();
+
+        $this->process($message)->assertOk()->assertJsonPath('data.reply_text', __('backend.wa_inquiry_unavailable'));
+
+        $this->assertNotNull($message->fresh()->processed_at);   // a retry would otherwise answer twice or not at all
+    }
+
+    public function test_a_low_confidence_question_is_left_for_review_and_not_answered(): void
+    {
+        $this->giveRole(['can_read_projects' => true]);
+        $seen = $this->fakeQuestion('should never be used', 'get_projects_summary', ['confidence' => 40]);
+
+        $this->process($this->message())->assertOk()
+            ->assertJsonPath('data.needs_review', true)
+            ->assertJsonPath('data.reply_text', null);
+
+        $this->assertSame(1, $seen->calls);
     }
 
     public function test_a_failing_ai_call_returns_502_so_the_service_can_retry(): void
